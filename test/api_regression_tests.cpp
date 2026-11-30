@@ -2,10 +2,10 @@
 // - Runtime checks go through compiled_json::layouts::get(), defined in the generated
 //   layouts.cpp that is compiled and linked into this executable.
 // - Constant-evaluation checks use compiled_json::layouts::impl::document from layouts_impl.hpp.
-#include "layouts.hpp"
-#include "layouts_impl.hpp"
 #include "large_root.hpp"
 #include "large_root_impl.hpp"
+#include "layouts.hpp"
+#include "layouts_impl.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -112,13 +112,13 @@ TEST_CASE("Large indexed root keeps contiguous pairs and constexpr lookup", "[ap
   const auto &root = compiled_json::large_root::get();
   REQUIRE(root.size() == 128u);
   for (std::size_t i = 0; i < root.size(); ++i) {
-    const auto key = std::string{"k"} + std::to_string(i);
-    const auto value = std::string{"v"} + std::to_string(i);
+    const auto key = std::string{ "k" } + std::to_string(i);
+    const auto value = std::string{ "v" } + std::to_string(i);
     const auto &pair = root.items()[i];
     REQUIRE(pair.first.getString() == key);
     REQUIRE(pair.second.getString() == value);
-    REQUIRE(root.find_entry(std::string_view{key}) == &pair);
-    REQUIRE(&root.at(std::string_view{key}) == &pair.second);
-    REQUIRE(root.index(std::string_view{value}) == i);
+    REQUIRE(root.find_entry(std::string_view{ key }) == &pair);
+    REQUIRE(&root.at(std::string_view{ key }) == &pair.second);
+    REQUIRE(root.index(std::string_view{ value }) == i);
   }
 }
