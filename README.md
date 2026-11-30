@@ -18,6 +18,8 @@ evaluation.
 - Dense objects (four or more keys `"0"`, `"1"`, ...) use direct numeric lookup.
 - Objects with 64 to 65,534 keys receive a compile-time hash index (8-bit slots up to
   254 keys, 16-bit above) while preserving their contiguous pair storage and source order.
+  Byte-indexed document roots with 128 to 254 keys place the slots before the pairs
+  to improve first-access locality.
 - Smaller regular objects use hash-first linear search.
 - Lookups are compiled out of line, so each literal-key lookup in your code is a single
   call with its hash precomputed.
@@ -56,6 +58,23 @@ Add the generator to `PATH`, or invoke it using its full path.
 git clone https://github.com/reg31/json2cpp.git
 cmake -S json2cpp -B json2cpp/build -DCMAKE_BUILD_TYPE=Release
 cmake --build json2cpp/build --config Release --target json2cpp
+```
+
+### Run the tests
+
+Tests are opt-in. Configure with `json2cpp_BUILD_TESTS=ON`, then run CTest:
+
+```console
+cmake -S json2cpp -B json2cpp/build -DCMAKE_BUILD_TYPE=Release -Djson2cpp_BUILD_TESTS=ON -Djson2cpp_PACKAGING_MAINTAINER_MODE=ON -DCMAKE_CXX_SCAN_FOR_MODULES=OFF
+cmake --build json2cpp/build --config Release
+ctest --test-dir json2cpp/build -C Release --output-on-failure
+```
+
+To build and run only the linked public-API regression (`test/api_regression_tests.cpp`):
+
+```console
+cmake --build json2cpp/build --config Release --target api_regression_tests
+ctest --test-dir json2cpp/build -C Release -R "^api_regression\." --output-on-failure
 ```
 
 ### Add the header to an application
@@ -526,8 +545,7 @@ static_assert(compiled_json::config::impl::document["settings"]["theme"] == "dar
 ## Performance
 
 The project benchmark compares the public read API with the previous layout engine
-(V4) across `allLabels`, `allLanguages`, `labels`, `shadows`, and `voices`, using GCC 16
-(MinGW, `-O2`) and the best of six alternating runs per case. Median improvements across
+(V4), using GCC 16(MinGW, `-O2`) and the best of six alternating runs per case. Median improvements across
 the five documents:
 
 - `at(runtime)`: 71.0%
@@ -538,20 +556,13 @@ the five documents:
 
 `json2cpp.hpp` is 53.2% smaller by bytes.
 
-The stripped benchmark executable is 49.9% larger. This is a deliberate trade-off, not
-overhead. Most of it comes from `allLanguages`, whose 79 objects all share the same 79
-keys. V4 stores that key set once and reaches each value through a shared layout, while
-V5 gives every object its own contiguous array of 32-byte key/value pairs. Storing keys
-next to their values is what makes the V5 API fast and simple:
+Storing keys next to their values is what makes the V5 API fast and simple:
 
 - Lookups and traversal read keys and values in place, with no layout indirection.
 - `items()` is a zero-copy span over the stored pairs.
 - `find_entry()` returns a pointer to the stored pair instead of a proxy.
 
-Documents without repeated key sets don't pay this cost: `labels`, `shadows`, and
-`voices` compile to less data than with V4, and `allLabels` to 15.1% more. Generated
-source is 56.1% larger, but it is compiled once, in the generated `.cpp`, and the
-executable's machine code (`.text`) is 18.0% smaller.
+Documents without repeated key sets don't pay this cost.
 Exact results depend on document shape, key position, compiler, and target CPU.
 
 ## License
