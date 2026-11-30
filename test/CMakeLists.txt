@@ -172,6 +172,30 @@ catch_discover_tests(
   OUTPUT_SUFFIX
   .xml)
 
+set(LARGE_ROOT_BASE "${CMAKE_CURRENT_BINARY_DIR}/large_root")
+set(large_root_members)
+foreach(i RANGE 127)
+  list(APPEND large_root_members "\"k${i}\":\"v${i}\"")
+endforeach()
+string(JOIN ",\n" large_root_json ${large_root_members})
+file(CONFIGURE OUTPUT "${LARGE_ROOT_BASE}.json" CONTENT "{\n${large_root_json}\n}\n" @ONLY)
+add_custom_command(
+  DEPENDS json2cpp "${LARGE_ROOT_BASE}.json"
+  OUTPUT "${LARGE_ROOT_BASE}_impl.hpp" "${LARGE_ROOT_BASE}.hpp" "${LARGE_ROOT_BASE}.cpp"
+  COMMAND json2cpp large_root "${LARGE_ROOT_BASE}.json" "${LARGE_ROOT_BASE}"
+  VERBATIM)
+
+# Linked public-API regression: compiles the generated .cpp files (out-of-line get())
+# and includes layouts_impl.hpp for constant-evaluation checks.
+add_executable(api_regression_tests api_regression_tests.cpp "${LAYOUTS_BASE_NAME}.cpp" "${LAYOUTS_BASE_NAME}.hpp"
+                                    "${LAYOUTS_BASE_NAME}_impl.hpp" "${LARGE_ROOT_BASE}.cpp"
+                                    "${LARGE_ROOT_BASE}.hpp" "${LARGE_ROOT_BASE}_impl.hpp")
+target_link_libraries(api_regression_tests PRIVATE json2cpp_options json2cpp_warnings Catch2::Catch2WithMain)
+target_include_directories(api_regression_tests PRIVATE "${CMAKE_SOURCE_DIR}/include")
+target_include_directories(api_regression_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+
+catch_discover_tests(api_regression_tests TEST_PREFIX "api_regression.")
+
 if(json2cpp_ENABLE_LARGE_TESTS)
   set(BASE_NAME "${CMAKE_CURRENT_BINARY_DIR}/schema")
   add_custom_command(
