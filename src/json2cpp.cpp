@@ -434,6 +434,25 @@ std::string generate_node_body(const nlohmann::ordered_json &value,
     lines.emplace_back("}};");
     if (is_dense_object(value)) return std::format("dense_object_t{{object_t{{{}}}}}", obj_name);
     if (is_indexed_object(value)) {
+      if (current_object_number == 0u && value.size() >= 128u && value.size() < 255u) {
+        lines.emplace_back(R"(struct alignas(16) root_storage {
+  decltype(json2cpp::detail::make_key_index(d0)) slots;
+  std::array<value_pair_t, d0.size() + 1> entries{};
+  decltype(json2cpp::detail::make_value_hashes(d0)) hashes;
+  constexpr root_storage()
+  {
+    if consteval {
+      slots = json2cpp::detail::make_key_index(d0);
+      hashes = json2cpp::detail::make_value_hashes(d0);
+      entries = json2cpp::detail::make_indexed_entries(d0, slots, hashes);
+    } else {
+      throw "root_storage must be constant initialized";
+    }
+  }
+};
+constexpr root_storage root_data;)");
+        return std::format("indexed_object_ref_t{{root_data.entries.data() + 1u, {}}}", value.size());
+      }
       lines.emplace_back(
         std::format("constexpr auto {}_key_index = json2cpp::detail::make_key_index({});", obj_name, obj_name));
       lines.emplace_back(
