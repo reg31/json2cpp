@@ -154,6 +154,10 @@ const json2cpp::json &config = compiled_json::config::get();
 
 The accessor returns immutable static data and performs no runtime loading.
 
+The generator exits with a non-zero status when arguments are missing, the input cannot
+be read, the input is not exactly one valid JSON document, or an output file cannot be
+written. `json2cpp --version` prints the release version.
+
 ## Quick start
 
 ```cpp
@@ -515,6 +519,21 @@ const std::u16string_view name = config.at(u"name").get<std::u16string_view>();
 ```
 
 Do not mix UTF-8 and UTF-16 modes across translation units.
+
+Generated string literals use only ASCII source characters, so ASCII-compatible execution
+charsets such as CP1252 do not change their contents. Non-ASCII strings are spelled once, as
+universal character names in `u8""` / `u""` literals (C++23), so the compiler picks the UTF-8 or
+UTF-16 units. Documents with many long strings are automatically grouped into shared, NUL-free
+literal blocks in document order. The compiler emits the selected units directly; nothing is
+decoded at runtime, and
+`constexpr` access works as before. Strings passed to `compile()` programmatically must
+be valid UTF-8; anything else throws `std::invalid_argument`.
+
+A JSON file that fails to parse is reported with its path and the parser's line and column:
+
+```text
+Unable to parse input file 'config.json': [json.exception.parse_error.101] parse error at line 3, column 8: ...
+```
 
 ## Constexpr use
 
