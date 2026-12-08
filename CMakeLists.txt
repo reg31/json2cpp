@@ -79,6 +79,13 @@ endif()
 # set the startup project for the "play" button in MSVC
 set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT json2cpp)
 
+# Tests are opt-in: configure with -Djson2cpp_BUILD_TESTS=ON, then run ctest.
+option(json2cpp_BUILD_TESTS "Build the json2cpp tests and register them with CTest" OFF)
+if(json2cpp_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(test)
+endif()
+
 if(CMAKE_SKIP_INSTALL_RULES)
   return()
 endif()
