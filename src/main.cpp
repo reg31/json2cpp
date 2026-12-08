@@ -1,7 +1,7 @@
 /*
 MIT License
 
-Copyright (c) 2022 Jason Turner
+Copyright (c) 2026 Jason Turner, Regis Duflaut-Averty
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -22,34 +22,47 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
 #include <filesystem>
-#include <fstream>
-#include <functional>
-#include <iostream>
+#include <string>
 
 #include "json2cpp.hpp"
 #include <CLI/CLI.hpp>
-#include <spdlog/spdlog.h>
 
+namespace {
+// JSON2CPP_VERSION is the CMake project version, set in src/CMakeLists.txt.
+#ifdef JSON2CPP_VERSION
+constexpr const char *json2cpp_version = JSON2CPP_VERSION;
+#else
+constexpr const char *json2cpp_version = "unknown";
+#endif
+}// namespace
 
 int main(int argc, const char **argv)
 {
   try {
-    CLI::App app("json2cpp version 0.0.1");
+    const std::string version_text = std::string{ "json2cpp version " } + json2cpp_version;
+    CLI::App app(version_text);
 
     std::string document_name;
     std::filesystem::path input_file_name;
     std::filesystem::path output_base_name;
 
-    bool show_version = false;
-    app.add_flag("--version", show_version, "Show version information");
-    app.add_option("<document_name>", document_name);
-    app.add_option("<input_file_name>", input_file_name);
-    app.add_option("<output_base_name>", output_base_name);
+    // Prints the version and exits successfully before the positional arguments are required.
+    app.set_version_flag("--version", version_text, "Show version information");
+    app.add_option("<document_name>", document_name)->required();
+    app.add_option("<input_file_name>", input_file_name)->required();
+    app.add_option("<output_base_name>", output_base_name)->required();
     CLI11_PARSE(app, argc, argv);
 
     compile_to(document_name, input_file_name, output_base_name);
+    return EXIT_SUCCESS;
   } catch (const std::exception &e) {
-    spdlog::error("Unhandled exception in main: {}", e.what());
+    std::fprintf(stderr, "json2cpp failed: %s\n", e.what());
+  } catch (...) {
+    std::fputs("json2cpp failed: unknown exception\n", stderr);
   }
+  return EXIT_FAILURE;
 }
