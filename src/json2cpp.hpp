@@ -27,7 +27,6 @@ SOFTWARE.
 
 #include <filesystem>
 #include <nlohmann/json.hpp>
-#include <spdlog/spdlog.h>
 #include <string>
 #include <vector>
 
@@ -37,7 +36,6 @@ struct compile_results
   std::vector<std::string> impl;
 };
 
-std::string compile(const nlohmann::json &value, std::size_t &obj_count, std::vector<std::string> &lines);
 compile_results compile(const std::string_view document_name, const nlohmann::json &json);
 compile_results compile(const std::string_view document_name, const std::filesystem::path &filename);
 
