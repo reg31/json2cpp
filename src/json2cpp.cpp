@@ -299,8 +299,10 @@ void append_literal_pieces(std::string &result, std::string_view text)
     }
     if (text[end++] != '\\') continue;
     const char escape = text[end++];
-    if (escape == 'u') end += 4;
-    else if (escape == 'U') end += 8;
+    if (escape == 'u')
+      end += 4;
+    else if (escape == 'U')
+      end += 8;
     else if (escape >= '0' && escape <= '7')
       for (unsigned i = 0; i != 2 && end != text.size() && text[end] >= '0' && text[end] <= '7'; ++i) ++end;
   }
@@ -419,7 +421,8 @@ consteval std::basic_string_view<basicType> j2_pool_ref(const basicType *data, u
       const bool narrow = dual && lit.units <= inline_bytes / sizeof(char16_t);
       std::string expression;
       if (dual) {
-        const auto packed = (std::uint64_t{ lit.units } << utf16_shift) | (std::uint64_t{ str.size() } << (2 * offset_bits))
+        const auto packed = (std::uint64_t{ lit.units } << utf16_shift)
+                            | (std::uint64_t{ str.size() } << (2 * offset_bits))
                             | (std::uint64_t{ off16 } << offset_bits) | off8;
         expression = narrow ? std::format("J2_INLINE({},0x{:x},\"{}\")", name, packed, lit.text)
                             : std::format("{}(0x{:x})", name, packed);
@@ -432,9 +435,9 @@ consteval std::basic_string_view<basicType> j2_pool_ref(const basicType *data, u
       if (!narrow) off16 += lit.units;
     }
     flush();
-    result.refs.at(text[first]).block_definition = dual
-      ? std::format("J2_BLOCK({},{},{},\n{});", name, size8 + 1, off16 + 1, pieces)
-      : std::format("J2_BLOCK({},{},\n{});", name, size8 + 1, pieces);
+    result.refs.at(text[first]).block_definition =
+      dual ? std::format("J2_BLOCK({},{},{},\n{});", name, size8 + 1, off16 + 1, pieces)
+           : std::format("J2_BLOCK({},{},\n{});", name, size8 + 1, pieces);
     first = end;
   }
   return result;
@@ -627,7 +630,9 @@ struct DuplicateTracker
   }
 };
 
-void analyze_containers(const nlohmann::ordered_json &value, DuplicateTracker &object_tracker, DuplicateTracker &array_tracker)
+void analyze_containers(const nlohmann::ordered_json &value,
+  DuplicateTracker &object_tracker,
+  DuplicateTracker &array_tracker)
 {
   if (!value.is_object() && !value.is_array()) return;
   (value.is_object() ? object_tracker : array_tracker).track(value);
@@ -671,8 +676,7 @@ bool is_dense_object(const nlohmann::ordered_json &value)
 {
   if (!value.is_object() || value.size() < 4u) return false;
   std::size_t index = 0;
-  for (auto item = value.begin(); item != value.end(); ++item, ++index)
-  {
+  for (auto item = value.begin(); item != value.end(); ++item, ++index) {
     char digits[24];
     const auto end = std::to_chars(digits, digits + sizeof digits, index).ptr;
     if (item.key() != std::string_view(digits, static_cast<std::size_t>(end - digits))) return false;

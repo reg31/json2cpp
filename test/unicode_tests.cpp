@@ -2,10 +2,10 @@
 // Built twice by test/CMakeLists.txt: as char (UTF-8) and, with JSON2CPP_USE_UTF16, as char16_t.
 // Expected values are spelled as code units, so this file is pure ASCII and does not depend on
 // the compiler's source or execution character set either.
-#include "unicode_strings_impl.hpp"
-#include "pooled_strings_impl.hpp"
 #include "pooled_ascii_impl.hpp"
+#include "pooled_strings_impl.hpp"
 #include "short_root_impl.hpp"
+#include "unicode_strings_impl.hpp"
 
 #include <array>
 #include <catch2/catch_test_macros.hpp>
@@ -99,11 +99,31 @@ TEST_CASE("Direct literal blocks preserve code units, inline strings and long fa
   constexpr auto &pool = compiled_json::pooled_strings::impl::document;
   STATIC_REQUIRE(requires { compiled_json::pooled_strings::impl::j2_pool_ref(nullptr, 0); });
   STATIC_REQUIRE(pool.size() == 85);
-  STATIC_REQUIRE(holds(pool[std::size_t{ 0 }], text({ 0xE4, 0xB8, 0xAD, 0xE6, 0x96, 0x87, 0xE4, 0xBA, 0xBA },
-    { 0x4E2D, 0x6587, 0x4EBA })));
+  STATIC_REQUIRE(holds(pool[std::size_t{ 0 }],
+    text({ 0xE4, 0xB8, 0xAD, 0xE6, 0x96, 0x87, 0xE4, 0xBA, 0xBA }, { 0x4E2D, 0x6587, 0x4EBA })));
   STATIC_REQUIRE(holds(pool[1],
-    text({ '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 0, '7', 0x7F, '?', '?', '=', '\\', '"',
-      0xF0, 0x9F, 0x98, 0x80 },
+    text({ '0',
+           '1',
+           '2',
+           '3',
+           '4',
+           '5',
+           '6',
+           '7',
+           '8',
+           '9',
+           0,
+           '7',
+           0x7F,
+           '?',
+           '?',
+           '=',
+           '\\',
+           '"',
+           0xF0,
+           0x9F,
+           0x98,
+           0x80 },
       { '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 0, '7', 0x7F, '?', '?', '=', '\\', '"', 0xD83D, 0xDE00 })));
   // Adjacent strings that end and start with "?" stay separate literals, so no trigraph can form.
   STATIC_REQUIRE(pool[2].getString() == view_t{ KEY("question9?") });

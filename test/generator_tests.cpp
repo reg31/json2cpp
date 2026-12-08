@@ -28,7 +28,9 @@ std::string utf8_bmp(char32_t code_point)
 
 TEST_CASE("Invalid UTF-8 is rejected for short and long strings and keys")
 {
-  const std::vector<std::string> invalid{ "\x80", "ab\xC3", "\xC0\x80", "\xED\xA0\x80", "\xF4\x90\x80\x80", "\xE2\x82" };
+  const std::vector<std::string> invalid{
+    "\x80", "ab\xC3", "\xC0\x80", "\xED\xA0\x80", "\xF4\x90\x80\x80", "\xE2\x82"
+  };
   for (const auto &bad : invalid) {
     for (const auto &text : { bad, "prefix-long-" + bad + "-suffix" }) {
       CHECK_THROWS_AS(compile("bad", nlohmann::json(text)), std::invalid_argument);
@@ -41,7 +43,8 @@ TEST_CASE("Invalid UTF-8 is rejected for short and long strings and keys")
 
 TEST_CASE("Valid UTF-8 of every length is accepted")
 {
-  const nlohmann::json document = nlohmann::json::array({ "\xC2\x80", "\xE0\xA0\x80", "\xEF\xBF\xBF", "\xF0\x90\x80\x80", "\xF4\x8F\xBF\xBF" });
+  const nlohmann::json document =
+    nlohmann::json::array({ "\xC2\x80", "\xE0\xA0\x80", "\xEF\xBF\xBF", "\xF0\x90\x80\x80", "\xF4\x8F\xBF\xBF" });
   CHECK_NOTHROW(compile("valid", document));
 }
 
@@ -49,8 +52,10 @@ TEST_CASE("Output is deterministic and pure ASCII")
 {
   nlohmann::json document = nlohmann::json::object();
   for (int i = 0; i != 80; ++i) {
-    document["key" + std::to_string(i)] = nlohmann::json::array(
-      { "shared long value " + std::to_string(i % 5), "caf\xC3\xA9 au lait " + std::to_string(i), "dup\xC3\xA9", i % 3 });
+    document["key" + std::to_string(i)] = nlohmann::json::array({ "shared long value " + std::to_string(i % 5),
+      "caf\xC3\xA9 au lait " + std::to_string(i),
+      "dup\xC3\xA9",
+      i % 3 });
   }
   const auto first = compile("det", document);
   const auto second = compile("det", document);
