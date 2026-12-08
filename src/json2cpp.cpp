@@ -24,6 +24,7 @@ SOFTWARE.
 
 #include <algorithm>
 #include <bit>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -218,15 +219,14 @@ struct UnicodeLiteral
   std::size_t units = 0;
 };
 
-UnicodeLiteral unicode_literal(std::string_view str, std::string *octal = nullptr)
+// Validates UTF-8 and spells it as ASCII plus \uXXXX / \UXXXXXXXX. `units` counts UTF-16 code units.
+UnicodeLiteral unicode_literal(std::string_view str)
 {
   UnicodeLiteral result;
   std::size_t run_begin = 0;
   const auto flush_ascii = [&](const std::size_t run_end) {
     if (run_end == run_begin) return;
-    const auto escaped = escape_string(str.substr(run_begin, run_end - run_begin));
-    if (octal) *octal += escaped;
-    result.text += escaped;
+    result.text += escape_string(str.substr(run_begin, run_end - run_begin));
     result.units += run_end - run_begin;
   };
 
@@ -253,9 +253,6 @@ UnicodeLiteral unicode_literal(std::string_view str, std::string *octal = nullpt
         || (code_point >= 0xD800u && code_point <= 0xDFFFu))
       throw std::invalid_argument(std::format("Invalid UTF-8 in JSON string at byte offset {}", position));
 
-    if (octal)
-      for (std::size_t offset = 0; offset < length; ++offset)
-        *octal += std::format("\\{:03o}", static_cast<unsigned>(unit(position + offset)));
     result.text += code_point < 0x10000u ? std::format("\\u{:04X}", code_point) : std::format("\\U{:08X}", code_point);
     result.units += code_point < 0x10000u ? 1u : 2u;
     position += length;
@@ -265,16 +262,19 @@ UnicodeLiteral unicode_literal(std::string_view str, std::string *octal = nullpt
   return result;
 }
 
-// Ordinary literals use octal bytes in UTF-8 and universal character names in UTF-16.
-std::string string_literal(const std::string &str)
+// One spelling for both encodings: u8"" and u"" literals turn the same UCNs into UTF-8 or UTF-16 units.
+std::string string_literal(std::string_view str)
 {
-  if (is_ascii(str)) return std::format("\"{}\"", escape_string(str));
-  std::string narrow;
-  const auto wide = unicode_literal(str, &narrow);
-  return std::format("RAW_ENC(\"{}\", \"{}\")", narrow, wide.text);
+  return std::format("\"{}\"", is_ascii(str) ? escape_string(str) : unicode_literal(str).text);
 }
 
-std::string format_json_string(const std::string &str) { return std::format("RAW_PREFIX({})", string_literal(str)); }
+std::string format_json_string(std::string_view str)
+{
+  return is_ascii(str) ? std::format("RAW_PREFIX(\"{}\")", escape_string(str))
+                       : std::format("J2_U8(\"{}\")", unicode_literal(str).text);
+}
+
+using StringCount = std::pair<const std::string, int>;
 
 struct LiteralPool
 {
@@ -285,6 +285,7 @@ struct LiteralPool
   };
   std::unordered_map<std::string_view, Reference> refs;
   std::string prelude;
+  std::string epilogue;
 };
 
 void append_literal_pieces(std::string &result, std::string_view text)
@@ -308,36 +309,41 @@ void append_literal_pieces(std::string &result, std::string_view text)
   if (start != text.size()) result += std::format("\"{}\"\n", text.substr(start));
 }
 
-LiteralPool make_literal_pool(const std::unordered_map<std::string, int> &strings)
+// Packs long strings back to back, without separators, into blocks of at most 2047 bytes in document order.
+// A string is its block's pointer plus an (offset, length) handle, resolved by consteval code.
+LiteralPool make_literal_pool(const std::vector<const StringCount *> &ordered)
 {
   constexpr unsigned offset_bits = 11;
   constexpr std::size_t block_capacity = 1u << offset_bits;
   constexpr std::size_t inline_bytes = sizeof(std::uint64_t);
-  std::size_t unicode_bytes = 0;
-  std::size_t max_length = 0;
+  constexpr std::size_t minimum_strings = 32;
   std::vector<std::string_view> text;
-  for (const auto &[str, count] : strings) {
-    if (str.size() <= inline_bytes) continue;
+  std::size_t ascii_count = 0;
+  for (const auto *entry : ordered) {
+    const std::string_view str = entry->first;
+    if (str.size() <= inline_bytes || str.size() >= block_capacity) continue;
     text.emplace_back(str);
-    if (str.size() >= block_capacity) continue;
-    max_length = std::max(max_length, str.size());
-    unicode_bytes += static_cast<std::size_t>(
-      std::ranges::count_if(str, [](char c) { return static_cast<unsigned char>(c) >= 0x80u; }));
+    if (is_ascii(str)) ++ascii_count;
   }
-  // Small or mostly ASCII documents do not benefit enough to change their layout.
-  if (unicode_bytes < 32 * 1024) return {};
+  // Mostly-ASCII documents pool only their ASCII strings and skip the second (UTF-16) offset.
+  const std::size_t unicode_count = text.size() - ascii_count;
+  const bool dual = unicode_count != 0 && unicode_count * 14 >= ascii_count;
+  if (!dual) std::erase_if(text, [](std::string_view str) { return !is_ascii(str); });
+  if (text.size() < minimum_strings) return {};
 
-  const unsigned length_bits = static_cast<unsigned>(std::bit_width(max_length));
-  const unsigned utf16_shift = 2 * offset_bits + length_bits;
   LiteralPool result;
   result.refs.reserve(text.size());
-  result.prelude = std::format(R"(
+  unsigned utf16_shift = 0;
+  if (dual) {
+    std::size_t max_length = 0;
+    for (const auto str : text) max_length = std::max(max_length, str.size());
+    const unsigned length_bits = static_cast<unsigned>(std::bit_width(max_length));
+    utf16_shift = 2 * offset_bits + length_bits;
+    result.prelude = std::format(R"(
 #ifdef JSON2CPP_USE_UTF16
-#define J2_TEXT u""
 #define J2_UTF8(...)
 #define J2_INLINE(b,p,s) J2V(u"" s)
 #else
-#define J2_TEXT u8""
 #define J2_UTF8(...) __VA_ARGS__
 #define J2_INLINE(b,p,s) b(p)
 #endif
@@ -349,39 +355,48 @@ consteval std::basic_string_view<basicType> j2_pool_ref(const basicType *data, u
     return {{data + ((p >> {3}) & {0}), static_cast<std::uint32_t>(p >> {4})}};
 }}
 #define J2_BLOCK(b,n8,n16,...) \
-  alignas(basicType) constexpr basicType j2_##b[] = J2_TEXT __VA_ARGS__; \
+  alignas(basicType) constexpr basicType j2_##b[] = RAW_LIT(__VA_ARGS__); \
   static_assert(sizeof(j2_##b) / sizeof(basicType) == (sizeof(basicType) == 1 ? n8 : n16)); \
   consteval auto b(unsigned long long p) noexcept {{ return j2_pool_ref(j2_##b,p); }}
 )",
-    block_capacity - 1,
-    2 * offset_bits,
-    (1u << length_bits) - 1u,
-    offset_bits,
-    utf16_shift);
+      block_capacity - 1,
+      2 * offset_bits,
+      (1u << length_bits) - 1u,
+      offset_bits,
+      utf16_shift);
+    result.epilogue = "#undef J2_BLOCK\n#undef J2_INLINE\n#undef J2_UTF8\n";
+  } else {
+    result.prelude = R"(
+consteval std::basic_string_view<basicType> j2_pool_ref(const basicType *data, unsigned p) noexcept
+{
+  return {data + (p & 2047u), p >> 11};
+}
+#define J2_BLOCK(b,n,...) \
+  alignas(basicType) constexpr basicType j2_##b[] = RAW_LIT(__VA_ARGS__); \
+  static_assert(sizeof(j2_##b) / sizeof(basicType) == n); \
+  consteval auto b(unsigned p) noexcept { return j2_pool_ref(j2_##b,p); }
+)";
+    result.epilogue = "#undef J2_BLOCK\n";
+  }
 
-  std::size_t block_id = 0;
-  for (std::size_t first = 0; first < text.size();) {
-    std::size_t size8 = 0, end = first;
-    while (end < text.size() && text[end].size() < block_capacity - size8) size8 += text[end++].size() + 1;
-    if (first == end) {// Oversized literals stay on the ordinary path.
-      ++first;
-      continue;
-    }
-
+  const auto block_name = [](std::size_t id) {
     constexpr std::string_view digits = "0123456789abcdefghijklmnopqrstuvwxyz";
-    auto id = block_id++;
     std::string name;
     do {
       name += digits[id % digits.size()];
       id /= digits.size();
     } while (id != 0);
-    name += 'b';
+    name += 'q';
     std::ranges::reverse(name);
+    return name;
+  };
 
-    std::vector<UnicodeLiteral> literals;
-    for (std::size_t i = first; i != end; ++i) literals.emplace_back(unicode_literal(text[i]));
-    const auto inline16 = [](const UnicodeLiteral &s) { return s.units <= inline_bytes / sizeof(char16_t); };
-    const auto first_wide = static_cast<std::size_t>(std::ranges::find_if_not(literals, inline16) - literals.begin());
+  std::size_t block_id = 0;
+  for (std::size_t first = 0; first < text.size();) {
+    std::size_t size8 = 0, end = first;
+    while (end < text.size() && text[end].size() < block_capacity - size8) size8 += text[end++].size();
+
+    const auto name = block_name(block_id++);
     std::size_t off8 = 0, off16 = 0;
     bool only_utf8 = false;
     std::string pieces, fragment;
@@ -392,34 +407,37 @@ consteval std::basic_string_view<basicType> j2_pool_ref(const basicType *data, u
       if (only_utf8) pieces += ")\n";
       fragment.clear();
     };
+    // Adjacent literals never merge a "?" pair into a trigraph.
     const auto append = [&](std::string_view spelling, bool narrow) {
-      if (narrow != only_utf8) flush();
+      if (narrow != only_utf8 || (fragment.ends_with('?') && spelling.starts_with('?'))) flush();
       only_utf8 = narrow;
       fragment += spelling;
     };
 
-    // GCC emits these arrays in reverse declaration order; retain their byte order within the block.
-    for (std::size_t i = literals.size(); i-- != 0;) {
-      const auto &lit = literals[i];
-      const auto str = text[first + i];
-      const bool narrow = inline16(lit);// The old UTF-16 build does not emit storage for inline strings.
-      const auto packed = (std::uint64_t{ lit.units } << utf16_shift)
-                          | (std::uint64_t{ str.size() } << (2 * offset_bits)) | (std::uint64_t{ off16 } << offset_bits)
-                          | off8;
-      auto expr = narrow ? std::format("J2_INLINE({},0x{:x},\"{}\")", name, packed, lit.text)
-                         : std::format("{}(0x{:x})", name, packed);
-      result.refs.emplace(str, LiteralPool::Reference{ std::move(expr), {} });
-      append(lit.text, narrow);
-      if (i != 0) {
-        const char next = text[first + i - 1].front();
-        append(next >= '0' && next <= '7' ? "\\000" : "\\0", narrow || i <= first_wide);
+    for (std::size_t i = first; i != end; ++i) {
+      const auto str = text[i];
+      const auto lit = unicode_literal(str);
+      // Strings of up to four UTF-16 units stay inline there and take no UTF-16 storage.
+      const bool narrow = dual && lit.units <= inline_bytes / sizeof(char16_t);
+      std::string expression;
+      if (dual) {
+        const auto packed = (std::uint64_t{ lit.units } << utf16_shift)
+                            | (std::uint64_t{ str.size() } << (2 * offset_bits))
+                            | (std::uint64_t{ off16 } << offset_bits) | off8;
+        expression = narrow ? std::format("J2_INLINE({},0x{:x},\"{}\")", name, packed, lit.text)
+                            : std::format("{}(0x{:x})", name, packed);
+      } else {
+        expression = std::format("{}(0x{:x})", name, (str.size() << offset_bits) | off8);
       }
-      off8 += str.size() + 1;
-      if (!narrow) off16 += lit.units + 1;
+      result.refs.emplace(str, LiteralPool::Reference{ std::move(expression), {} });
+      append(lit.text, narrow);
+      off8 += str.size();
+      if (!narrow) off16 += lit.units;
     }
     flush();
     result.refs.at(text[first]).block_definition =
-      std::format("J2_BLOCK({},{},{},\n{});", name, size8, std::max<std::size_t>(off16, 1), pieces);
+      dual ? std::format("J2_BLOCK({},{},{},\n{});", name, size8 + 1, off16 + 1, pieces)
+           : std::format("J2_BLOCK({},{},\n{});", name, size8 + 1, pieces);
     first = end;
   }
   return result;
@@ -494,31 +512,44 @@ struct JsonEqual
 struct StringDuplicateTracker
 {
   std::unordered_map<std::string, int> string_counts;
+  std::vector<const StringCount *> string_order;// first-seen document order
   std::unordered_map<std::string, std::string> string_to_var;
   std::vector<std::string> definitions;
   std::string pool_prelude;
-  std::size_t counter = 0;
+  std::string pool_epilogue;
+  std::size_t lit_counter = 0;
+  std::size_t var_counter = 0;
   std::size_t min_string_length = 4;
-  bool needs_dual_encoding = false;// some key or string is not ASCII, so RAW_ENC must be defined
+  bool has_non_ascii = false;// literals need the u8"" prefix
+  bool needs_short_u8 = false;// some string of at most 8 bytes is not ASCII, so J2_U8 must be defined
 
   void count_string(const std::string &str, bool force = false)
   {
-    if (!needs_dual_encoding && !is_ascii(str)) needs_dual_encoding = true;
-    if (force || str.length() >= min_string_length) { string_counts[str]++; }
+    if (!(has_non_ascii && needs_short_u8) && !is_ascii(str)) {
+      has_non_ascii = true;
+      needs_short_u8 = needs_short_u8 || str.size() <= 8u;
+    }
+    if (force || str.length() >= min_string_length) {
+      const auto [it, inserted] = string_counts.try_emplace(str, 0);
+      if (inserted) string_order.push_back(&*it);
+      ++it->second;
+    }
   }
 
   void generate_definitions()
   {
-    auto pool = needs_dual_encoding ? make_literal_pool(string_counts) : LiteralPool{};
+    auto pool = make_literal_pool(string_order);
     pool_prelude = std::move(pool.prelude);
-    for (const auto &[str, count] : string_counts) {
+    pool_epilogue = std::move(pool.epilogue);
+    for (const auto *entry : string_order) {
+      const auto &[str, count] = *entry;
       std::string repr;
       if (str.size() > 8u) {
-        const auto id = counter++;
         if (auto it = pool.refs.find(str); it != pool.refs.end()) {
           if (!it->second.block_definition.empty()) definitions.emplace_back(std::move(it->second.block_definition));
           repr = std::move(it->second.expression);
         } else {
+          const auto id = lit_counter++;
           definitions.emplace_back(
             std::format("alignas(basicType) constexpr basicType l{}[] = RAW_LIT({});", id, string_literal(str)));
           repr = std::format("J2V(l{})", id);
@@ -528,7 +559,7 @@ struct StringDuplicateTracker
         repr = format_json_string(str);
       }
       if (count > 1) {
-        std::string var_name = std::format("s{}", counter++);
+        std::string var_name = std::format("s{}", var_counter++);
         string_to_var[str] = var_name;
         definitions.emplace_back(std::format("constexpr json {}{{ {} }};", var_name, repr));
       }
@@ -562,7 +593,9 @@ struct StringDuplicateTracker
 
 struct DuplicateTracker
 {
+  using Entry = std::pair<const nlohmann::ordered_json, int>;
   std::unordered_map<nlohmann::ordered_json, int, JsonHasher, JsonEqual> counts;
+  std::vector<const Entry *> order;// first-seen document order
   std::unordered_map<nlohmann::ordered_json, std::string, JsonHasher, JsonEqual> value_to_var;
   std::set<std::string> processed_vars;
   std::size_t counter = 0;
@@ -573,17 +606,17 @@ struct DuplicateTracker
 
   void track(const nlohmann::ordered_json &value)
   {
-    if (value.is_object() && value.size() >= min_size) {
-      counts[value]++;
-    } else if (value.is_array() && value.size() >= min_size) {
-      counts[value]++;
+    if ((value.is_object() || value.is_array()) && value.size() >= min_size) {
+      const auto [it, inserted] = counts.try_emplace(value, 0);
+      if (inserted) order.push_back(&*it);
+      ++it->second;
     }
   }
 
   void prepare_variables()
   {
-    for (const auto &[value, count] : counts) {
-      if (count > 1) { value_to_var[value] = std::format("{}{}", prefix, counter++); }
+    for (const auto *entry : order) {
+      if (entry->second > 1) { value_to_var[entry->first] = std::format("{}{}", prefix, counter++); }
     }
   }
 
@@ -597,22 +630,33 @@ struct DuplicateTracker
   }
 };
 
-void analyze_for_duplicates(const nlohmann::ordered_json &value,
-  StringDuplicateTracker &string_tracker,
+void analyze_containers(const nlohmann::ordered_json &value,
   DuplicateTracker &object_tracker,
   DuplicateTracker &array_tracker)
 {
-  if (value.is_object()) {
-    object_tracker.track(value);
-    for (auto itr = value.begin(); itr != value.end(); ++itr) {
-      string_tracker.count_string(itr.key(), true);
-      analyze_for_duplicates(*itr, string_tracker, object_tracker, array_tracker);
+  if (!value.is_object() && !value.is_array()) return;
+  (value.is_object() ? object_tracker : array_tracker).track(value);
+  for (const auto &child : value) analyze_containers(child, object_tracker, array_tracker);
+}
+
+// Counts the strings that are actually emitted: a repeated container is emitted once, so its contents count once.
+void analyze_strings(const nlohmann::ordered_json &value,
+  StringDuplicateTracker &string_tracker,
+  const DuplicateTracker &object_tracker,
+  const DuplicateTracker &array_tracker,
+  std::set<std::string_view> &emitted)
+{
+  if (value.is_object() || value.is_array()) {
+    const auto &tracker = value.is_object() ? object_tracker : array_tracker;
+    if (const auto shared = tracker.value_to_var.find(value);
+        shared != tracker.value_to_var.end() && !emitted.insert(shared->second).second)
+      return;
+    for (auto item = value.begin(); item != value.end(); ++item) {
+      if (value.is_object()) string_tracker.count_string(item.key(), true);
+      analyze_strings(*item, string_tracker, object_tracker, array_tracker, emitted);
     }
-  } else if (value.is_array()) {
-    array_tracker.track(value);
-    for (const auto &item : value) { analyze_for_duplicates(item, string_tracker, object_tracker, array_tracker); }
   } else if (value.is_string()) {
-    string_tracker.count_string(value.get<std::string>());
+    string_tracker.count_string(value.get_ref<const std::string &>());
   }
 }
 
@@ -632,8 +676,11 @@ bool is_dense_object(const nlohmann::ordered_json &value)
 {
   if (!value.is_object() || value.size() < 4u) return false;
   std::size_t index = 0;
-  for (auto item = value.begin(); item != value.end(); ++item, ++index)
-    if (item.key() != std::to_string(index)) return false;
+  for (auto item = value.begin(); item != value.end(); ++item, ++index) {
+    char digits[24];
+    const auto end = std::to_chars(digits, digits + sizeof digits, index).ptr;
+    if (item.key() != std::string_view(digits, static_cast<std::size_t>(end - digits))) return false;
+  }
   return true;
 }
 
@@ -727,7 +774,7 @@ std::string compile_dispatch(const nlohmann::ordered_json &value,
       const auto &var_name = shared->second;
       if (tracker.processed_vars.insert(var_name).second) {
         auto body = generate_node_body(value, obj_count, lines, string_tracker, object_tracker, array_tracker);
-        lines.emplace_back(std::format("constexpr auto {} = json{{{{ {} }}}};", var_name, body));
+        lines.emplace_back(std::format("constexpr auto {} = json{{ {} }};", var_name, body));
       }
       return var_name;
     }
@@ -743,7 +790,7 @@ std::string compile_dispatch(const nlohmann::ordered_json &value,
   } else if (value.is_boolean()) {
     return std::format("bool{{{}}}", value.get<bool>());
   } else if (value.is_string()) {
-    return string_tracker.get_string_representation(value.get<std::string>());
+    return string_tracker.get_string_representation(value.get_ref<const std::string &>());
   } else if (value.is_null()) {
     return "std::nullptr_t{}";
   }
@@ -759,10 +806,12 @@ compile_results compile_impl(const std::string_view original_name, const nlohman
   DuplicateTracker array_tracker("a");
   compile_results results;
 
-  analyze_for_duplicates(json, string_tracker, object_tracker, array_tracker);
-  string_tracker.generate_definitions();
+  analyze_containers(json, object_tracker, array_tracker);
   object_tracker.prepare_variables();
   array_tracker.prepare_variables();
+  std::set<std::string_view> emitted;
+  analyze_strings(json, string_tracker, object_tracker, array_tracker, emitted);
+  string_tracker.generate_definitions();
 
   results.hpp.emplace_back(std::format("#ifndef {}_COMPILED_JSON", document_name));
   results.hpp.emplace_back(std::format("#define {}_COMPILED_JSON", document_name));
@@ -775,18 +824,31 @@ compile_results compile_impl(const std::string_view original_name, const nlohman
   results.impl.emplace_back(std::format("#ifndef {}_COMPILED_JSON_IMPL", document_name));
   results.impl.emplace_back(std::format("#define {}_COMPILED_JSON_IMPL", document_name));
   results.impl.emplace_back("#include <json2cpp/json2cpp.hpp>");
+  static constexpr std::string_view short_u8_helper = R"j2(
+  #ifdef JSON2CPP_USE_UTF16
+  #define J2_U8(str) u"" str ""sv
+  #else
+  template<std::size_t N> consteval json j2_u8(const char8_t (&text)[N]) noexcept
+  {
+    static_assert(N <= 9);
+    char buf[N]{};
+    for (std::size_t i = 0; i < N; ++i) buf[i] = static_cast<char>(text[i]);
+    return std::string_view{ buf, N - 1 };
+  }
+  #define J2_U8(str) j2_u8(u8"" str)
+  #endif)j2";
   results.impl.emplace_back(std::format(R"(
 using namespace std::literals::string_view_literals;
 namespace compiled_json::{}::impl {{
   #ifdef JSON2CPP_USE_UTF16
   typedef char16_t basicType;
   #define RAW_PREFIX(str) u"" str ""sv
-  #define RAW_LIT(str) u"" str
+  #define RAW_LIT(...) u"" __VA_ARGS__
   #else
   typedef char basicType;
   #define RAW_PREFIX(str) str ""sv
-  #define RAW_LIT(str) str
-  #endif{}
+  #define RAW_LIT(...) {}__VA_ARGS__
+  #endif
   template<std::size_t N> constexpr std::basic_string_view<basicType> J2V(const basicType (&text)[N]) noexcept
   {{
     return {{ text, N - 1 }};
@@ -796,16 +858,11 @@ namespace compiled_json::{}::impl {{
   using object_t = json2cpp::basic_object_t<basicType>;
   using dense_object_t = json2cpp::basic_dense_object_t<basicType>;
   using indexed_object_ref_t = json2cpp::basic_indexed_object_ref_t<basicType>;
-  using value_pair_t = json2cpp::basic_value_pair_t<basicType>;
+  using value_pair_t = json2cpp::basic_value_pair_t<basicType>;{}
   )",
     document_name,
-    string_tracker.needs_dual_encoding ? R"(
-  #ifdef JSON2CPP_USE_UTF16
-  #define RAW_ENC(utf8, utf16) utf16
-  #else
-  #define RAW_ENC(utf8, utf16) utf8
-  #endif)"
-                                       : ""));
+    string_tracker.has_non_ascii ? "u8\"\" " : "",
+    string_tracker.needs_short_u8 ? short_u8_helper : std::string_view{}));
 
   if (!string_tracker.pool_prelude.empty()) results.impl.emplace_back(string_tracker.pool_prelude);
   const auto &string_defs = string_tracker.get_definitions();
@@ -815,16 +872,15 @@ namespace compiled_json::{}::impl {{
   const auto last_obj_name =
     compile_dispatch(json, obj_count, results.impl, string_tracker, object_tracker, array_tracker);
 
-  if (!string_tracker.pool_prelude.empty())
-    results.impl.emplace_back("#undef J2_BLOCK\n#undef J2_INLINE\n#undef J2_UTF8\n#undef J2_TEXT");
+  const std::string undefs = string_tracker.pool_epilogue + (string_tracker.needs_short_u8 ? "#undef J2_U8\n" : "");
   results.impl.emplace_back(std::format(R"(
-  constexpr auto document = json{{{{ {} }}}};
-  #undef RAW_PREFIX
-  #undef RAW_LIT{}
+  constexpr auto document = json{{ {} }};
+{}  #undef RAW_PREFIX
+  #undef RAW_LIT
 }}
 #endif)",
     last_obj_name,
-    string_tracker.needs_dual_encoding ? "\n  #undef RAW_ENC" : ""));
+    undefs));
 
   std::cout << obj_count << " JSON nodes emitted.\n";
   const auto report_reuse = [](std::string_view kind, std::string_view threshold, const auto &tracker, auto minimum) {

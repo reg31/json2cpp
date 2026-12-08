@@ -2,13 +2,13 @@
 add_executable(json2cpp main.cpp json2cpp.cpp)
 add_executable(json2cpp::json2cpp ALIAS json2cpp)
 target_link_libraries(json2cpp PRIVATE json2cpp_options json2cpp_warnings)
+# `json2cpp --version` reports the project version; test/cli_regression.cmake checks it.
+target_compile_definitions(json2cpp PRIVATE "JSON2CPP_VERSION=\"${json2cpp_VERSION}\"")
 
 target_link_system_libraries(
   json2cpp
   PRIVATE
   CLI11::CLI11
-  fmt::fmt
-  spdlog::spdlog
   nlohmann_json::nlohmann_json)
 
 install(TARGETS json2cpp)

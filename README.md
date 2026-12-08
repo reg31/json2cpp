@@ -521,9 +521,11 @@ const std::u16string_view name = config.at(u"name").get<std::u16string_view>();
 Do not mix UTF-8 and UTF-16 modes across translation units.
 
 Generated string literals use only ASCII source characters, so ASCII-compatible execution
-charsets such as CP1252 do not change their contents. For large Unicode-heavy documents,
-the generator automatically groups long strings into shared literal blocks. The compiler
-emits the selected UTF-8 or UTF-16 units directly; nothing is decoded at runtime, and
+charsets such as CP1252 do not change their contents. Non-ASCII strings are spelled once, as
+universal character names in `u8""` / `u""` literals (C++23), so the compiler picks the UTF-8 or
+UTF-16 units. Documents with many long strings are automatically grouped into shared, NUL-free
+literal blocks in document order. The compiler emits the selected units directly; nothing is
+decoded at runtime, and
 `constexpr` access works as before. Strings passed to `compile()` programmatically must
 be valid UTF-8; anything else throws `std::invalid_argument`.
 
