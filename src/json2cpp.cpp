@@ -669,7 +669,7 @@ std::string compile_dispatch(const nlohmann::ordered_json &value,
 
 bool is_indexed_object(const nlohmann::ordered_json &value)
 {
-  return value.is_object() && value.size() >= 64u && value.size() < 0xFFFFu;
+  return value.is_object() && value.size() >= 32u && value.size() < 0xFFFFu;
 }
 
 bool is_dense_object(const nlohmann::ordered_json &value)
