@@ -16,7 +16,7 @@ evaluation.
 - String literals passed to `at()`, `operator[]`, and `contains()` are prehashed with
   `consteval`.
 - Dense objects (four or more keys `"0"`, `"1"`, ...) use direct numeric lookup.
-- Objects with 64 to 65,534 keys receive a compile-time hash index (8-bit slots up to
+- Objects with 32 to 65,534 keys receive a compile-time hash index (8-bit slots up to
   254 keys, 16-bit above) while preserving their contiguous pair storage and source order.
   Byte-indexed document roots with 128 to 254 keys place the slots before the pairs
   to improve first-access locality.
@@ -357,7 +357,7 @@ const auto retry_index = config.index(3);
 const auto enabled_index = config.index(true);
 ```
 
-String searches use cached value fingerprints on indexed objects. A `json` reference
+String searches use cached value fingerprints on indexed objects with 64 or more keys. A `json` reference
 to a stored element returns that element's own index, even if an earlier value compares
 equal. A detached value returns the first equal index. This behavior is the same at
 runtime and during constant evaluation.
@@ -573,7 +573,7 @@ the five documents:
 - Full `items()` traversal: 52.5%
 - `index(string)` hits/misses: 31.2% / 39.0%
 
-`json2cpp.hpp` is 53.2% smaller by bytes.
+`json2cpp.hpp` is 50.0% smaller by bytes.
 
 Storing keys next to their values is what makes the V5 API fast and simple:
 

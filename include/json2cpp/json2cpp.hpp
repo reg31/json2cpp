@@ -194,15 +194,16 @@ namespace detail {
     return { str, N - (str[N - 1u] == CharType{} ? 1u : 0u) };
   }
 
-  template<std::integral T> [[nodiscard]] constexpr bool float_fits(double v) noexcept
+  template<std::integral T> [[nodiscard]] constexpr bool float_fits([[maybe_unused]] double v) noexcept
   {
-    constexpr auto bits = static_cast<unsigned>(sizeof(T) * 8u);
-    if constexpr (std::is_signed_v<T>) {
-      constexpr double magnitude = static_cast<double>(uint64_t{ 1 } << (bits - 1u));
-      return v >= -magnitude && v < magnitude;
+    if constexpr (std::same_as<std::remove_cv_t<T>, bool>) {
+      return true;
     } else {
-      constexpr double magnitude = bits == 64u ? 18446744073709551616.0 : static_cast<double>(uint64_t{ 1 } << bits);
-      return v >= 0.0 && v < magnitude;
+      constexpr double magnitude = 2.0 * static_cast<double>(std::numeric_limits<T>::max() / 2 + 1);
+      if constexpr (std::is_signed_v<T>)
+        return (v >= -magnitude || v > -magnitude - 1.0) && v < magnitude;
+      else
+        return v > -1.0 && v < magnitude;
     }
   }
 
@@ -616,7 +617,10 @@ public:
 
   constexpr basic_json(basic_indexed_object_ref_t<CharType> v) noexcept : data_storage_{ .object_value = v.entries }
   {
-    set_metadata(Type::Object, v.size, false, 0);
+    bool sorted = v.size < 64u;
+    for (size_t i = 1; sorted && i < v.size; ++i)
+      sorted = v.entries[i - 1u].first.getString() <= v.entries[i].first.getString();
+    set_metadata(Type::Object, v.size, sorted, 0);
     metadata_ |= indexed_object_mask;
   }
 
@@ -762,28 +766,28 @@ public:
       const auto &current = entries[i].second;
       return current.is_string() && current.hash() == target_hash && current.getString() == value;
     };
-    if (is_indexed_object()) {
-      const auto hashes = entries[-1].second.data_storage_.byte_data;
-      const auto fingerprint = static_cast<uint8_t>(target_hash);
-      if consteval {
-        for (size_t i = 0; i < length_; ++i)
-          if (hashes[i] == fingerprint && matches(i)) return i;
-      } else {
-        auto first = hashes;
-        auto remaining = static_cast<size_t>(length_);
-        while (remaining != 0u) {
-          const auto found = static_cast<const uint8_t *>(std::memchr(first, fingerprint, remaining));
-          if (found == nullptr) return npos;
-          const auto index = static_cast<size_t>(found - hashes);
-          if (matches(index)) return index;
-          first = found + 1;
-          remaining = static_cast<size_t>(hashes + length_ - first);
-        }
-      }
+    if (!is_indexed_object() || length_ < 64u) {
+      for (size_t i = 0; i < length_; ++i)
+        if (matches(i)) return i;
       return npos;
     }
-    for (size_t i = 0; i < length_; ++i)
-      if (matches(i)) return i;
+    const auto hashes = entries[-1].second.data_storage_.byte_data;
+    const auto fingerprint = static_cast<uint8_t>(target_hash);
+    if consteval {
+      for (size_t i = 0; i < length_; ++i)
+        if (hashes[i] == fingerprint && matches(i)) return i;
+    } else {
+      auto first = hashes;
+      auto remaining = static_cast<size_t>(length_);
+      while (remaining != 0u) {
+        const auto found = static_cast<const uint8_t *>(std::memchr(first, fingerprint, remaining));
+        if (found == nullptr) return npos;
+        const auto index = static_cast<size_t>(found - hashes);
+        if (matches(index)) return index;
+        first = found + 1;
+        remaining = static_cast<size_t>(hashes + length_ - first);
+      }
+    }
     return npos;
   }
 
@@ -794,8 +798,10 @@ public:
         for (size_t i = 0; i < length_; ++i)
           if (&value == &data_storage_.array_value[i]) return i;
       } else {
-        if (&value >= data_storage_.array_value && &value < data_storage_.array_value + length_)
-          return static_cast<size_t>(&value - data_storage_.array_value);
+        const auto address = reinterpret_cast<std::uintptr_t>(&value);
+        const auto first = reinterpret_cast<std::uintptr_t>(data_storage_.array_value);
+        const auto distance = address - first;
+        if (distance < sizeof(basic_json) * length_) return distance / sizeof(basic_json);
       }
       for (size_t i = 0; i < length_; ++i)
         if (data_storage_.array_value[i] == value) return i;
@@ -926,10 +932,10 @@ namespace detail {
     return result;
   }
 
-  template<typename CharType, size_t N, typename Slot, size_t KeySize>
+  template<typename CharType, size_t N, typename Slot, size_t KeySize, size_t HashSize>
   consteval auto make_indexed_entries(const std::array<basic_value_pair_t<CharType>, N> &entries,
     const std::array<Slot, KeySize> &key_index,
-    const std::array<uint8_t, N> &value_hashes)
+    const std::array<uint8_t, HashSize> &value_hashes)
   {
     std::array<basic_value_pair_t<CharType>, N + 1u> result{};
     result[0] = { basic_json<CharType>{
@@ -942,8 +948,8 @@ namespace detail {
   template<typename CharType, size_t N>
   consteval auto make_value_hashes(const std::array<basic_value_pair_t<CharType>, N> &entries)
   {
-    std::array<uint8_t, N> result{};
-    for (size_t i = 0; i < N; ++i)
+    std::array<uint8_t, (N < 64u ? 0u : N)> result{};
+    for (size_t i = 0; i < result.size(); ++i)
       result[i] = entries[i].second.is_string() ? static_cast<uint8_t>(entries[i].second.hash()) : 0u;
     return result;
   }
