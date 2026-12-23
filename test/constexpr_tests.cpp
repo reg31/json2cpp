@@ -85,6 +85,50 @@ TEST_CASE("Hand-built objects and arrays accept every construction form")
 }
 
 
+TEST_CASE("Fractional values convert to integers by truncation")
+{
+  using json2cpp::detail::float_fits;
+  STATIC_REQUIRE(json2cpp::json{ -0.5 }.get<unsigned char>() == 0u);
+  STATIC_REQUIRE(json2cpp::json{ 255.75 }.get<std::uint8_t>() == 255u);
+  STATIC_REQUIRE(json2cpp::json{ -128.75 }.get<std::int8_t>() == -128);
+  STATIC_REQUIRE(json2cpp::json{ -2147483648.5 }.get<std::int32_t>() == std::numeric_limits<std::int32_t>::min());
+  STATIC_REQUIRE(
+    json2cpp::json{ -9223372036854775808.0 }.get<std::int64_t>() == std::numeric_limits<std::int64_t>::min());
+  STATIC_REQUIRE((float_fits<std::uint64_t>(-0.5) && float_fits<std::uint64_t>(18446744073709549568.0)));
+  STATIC_REQUIRE(float_fits<std::int64_t>(9223372036854774784.0));
+  STATIC_REQUIRE((float_fits<bool>(2.0) && float_fits<const bool>(-1.0)));
+  STATIC_REQUIRE_FALSE(float_fits<std::uint64_t>(-1.0));
+  STATIC_REQUIRE_FALSE(float_fits<std::uint8_t>(-1.0));
+  STATIC_REQUIRE_FALSE(float_fits<std::uint8_t>(256.0));
+  STATIC_REQUIRE_FALSE(float_fits<std::int8_t>(-129.0));
+  STATIC_REQUIRE_FALSE(float_fits<std::int32_t>(2147483648.0));
+  STATIC_REQUIRE_FALSE(float_fits<std::int32_t>(-2147483649.0));
+  STATIC_REQUIRE_FALSE(float_fits<std::int64_t>(9223372036854775808.0));
+  STATIC_REQUIRE_FALSE(float_fits<std::int64_t>(-9223372036854777856.0));
+  STATIC_REQUIRE_FALSE(float_fits<std::uint64_t>(18446744073709551616.0));
+  STATIC_REQUIRE_FALSE(float_fits<int>(std::numeric_limits<double>::quiet_NaN()));
+  STATIC_REQUIRE_FALSE(float_fits<unsigned>(std::numeric_limits<double>::infinity()));
+#if defined(__SIZEOF_INT128__) && !defined(__STRICT_ANSI__) && !defined(_MSC_VER)
+  __extension__ using wide_t = __int128;
+  STATIC_REQUIRE(json2cpp::json{ -2.5 }.get<wide_t>() == -2);
+#endif
+}
+
+TEST_CASE("index() tells stored array elements from detached and neighbouring values")
+{
+  static constexpr json2cpp::json values[] = { 7, 7, 7, 9 };
+  static constexpr json2cpp::json middle{ json2cpp::array_t{ values + 1, 2 } };
+  static constexpr json2cpp::json empty{ json2cpp::array_t{} };
+  STATIC_REQUIRE(middle.index(values[2]) == 1u);
+  CHECK(middle.index(values[1]) == 0u);
+  CHECK(middle.index(values[2]) == 1u);
+  CHECK(middle.index(values[0]) == 0u);
+  CHECK(middle.index(values[3]) == json2cpp::json::npos);
+  CHECK(empty.index(values[0]) == json2cpp::json::npos);
+  const json2cpp::json detached{ 7 };
+  CHECK(middle.index(detached) == 0u);
+}
+
 TEST_CASE("Can read object size")
 {
   constexpr auto &document = compiled_json::test_json::impl::document;// NOLINT No, I'm not going to mark this `const`
