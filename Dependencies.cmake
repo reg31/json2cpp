@@ -41,7 +41,7 @@ function(json2cpp_setup_dependencies)
   endif()
 
   if(NOT TARGET ValiJSON::valijson)
-    cpmaddpackage("gh:tristanpenman/valijson@1.1.4")
+    cpmaddpackage("gh:tristanpenman/valijson@1.1.5")
   endif()
 
 endfunction()
