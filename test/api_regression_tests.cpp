@@ -2,6 +2,9 @@
 // - Runtime checks go through compiled_json::layouts::get(), defined in the generated
 //   layouts.cpp that is compiled and linked into this executable.
 // - Constant-evaluation checks use compiled_json::layouts::impl::document from layouts_impl.hpp.
+
+#include "index_cutoff.hpp"
+#include "index_cutoff_impl.hpp"
 #include "large_root.hpp"
 #include "large_root_impl.hpp"
 #include "layouts.hpp"
@@ -19,6 +22,49 @@
 
 namespace {
 constexpr const auto &layouts_impl = compiled_json::layouts::impl::document;
+}
+
+TEST_CASE("Objects on both sides of the index cutoff behave the same", "[api]")
+{
+  constexpr const auto &constant = compiled_json::index_cutoff::impl::document;
+  const json2cpp::json &doc = compiled_json::index_cutoff::get();
+  REQUIRE(doc.size() == 10u);
+  REQUIRE(doc == constant);
+  for (const auto &[name, object] : doc.items()) {
+    CAPTURE(name.getString());
+    const bool sorted = name.getString().starts_with("sorted");
+    CHECK(object.is_sorted_obj() == (sorted && object.size() < 64u));
+    const auto items = object.items();
+    REQUIRE(items.size() == object.size());
+    for (std::size_t i = 0; i < items.size(); ++i) {
+      const std::string key{ items[i].first.getString() };
+      CHECK(&object.at(std::string_view{ key }) == &items[i].second);
+      CHECK(&object[std::string_view{ key }] == &items[i].second);
+      CHECK(object.find_entry(std::string_view{ key }) == &items[i]);
+      CHECK(object.find_entry(std::string_view{ key }, json2cpp::json::calc_hash(key)) == &items[i]);
+      CHECK(object.contains(std::string_view{ key }));
+      CHECK(object.index(items[i].second) == i);
+      const json2cpp::json copy = items[i].second;
+      CHECK(object.index(copy) == i);
+      if (copy.is_string()) CHECK(object.index(copy.getString()) == i);
+      for (const auto &absent : { key + "x", key.substr(0, key.size() - 1u), "~" + key.substr(1) }) {
+        CHECK_FALSE(object.contains(std::string_view{ absent }));
+        CHECK(object.find_entry(std::string_view{ absent }) == nullptr);
+        CHECK_THROWS_AS(object.at(std::string_view{ absent }), std::out_of_range);
+      }
+    }
+    CHECK(object.index("absent") == json2cpp::json::npos);
+    CHECK_FALSE(object.contains(""));
+  }
+
+  STATIC_REQUIRE(constant["sorted31"].is_sorted_obj());
+  STATIC_REQUIRE(constant["sorted32"].is_sorted_obj());
+  STATIC_REQUIRE(constant["sorted63"].is_sorted_obj());
+  STATIC_REQUIRE(!constant["sorted64"].is_sorted_obj());
+  STATIC_REQUIRE(!constant["mixed32"].is_sorted_obj());
+  STATIC_REQUIRE((constant["sorted32"]["key131"] == 31 && constant["sorted32"].index(31) == 31u));
+  STATIC_REQUIRE((constant["mixed63"].contains("k137") && !constant["mixed63"].contains("k138")));
+  STATIC_REQUIRE(constant["mixed33"].index("a longer string value 31") == 31u);
 }
 
 TEST_CASE("Public API return types are exact", "[api]")
