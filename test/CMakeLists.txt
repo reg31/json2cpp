@@ -228,6 +228,37 @@ add_custom_command(
   COMMAND json2cpp value_index "${VALUE_INDEX_BASE}.json" "${VALUE_INDEX_BASE}"
   VERBATIM)
 
+set(INDEX_CUTOFF_BASE "${CMAKE_CURRENT_BINARY_DIR}/index_cutoff")
+set(index_cutoff_objects)
+foreach(count 31 32 33 63 64)
+  math(EXPR last "${count} - 1")
+  set(sorted_members)
+  set(mixed_members)
+  foreach(i RANGE ${last})
+    math(EXPR key "100 + ${i}")
+    math(EXPR shuffled "100 + (${i} * 37) % 1009")
+    math(EXPR kind "${i} % 3")
+    list(APPEND sorted_members "\"key${key}\":${i}")
+    if(kind EQUAL 0)
+      list(APPEND mixed_members "\"a_long_shared_prefix_${shuffled}\":\"v${i}\"")
+    elseif(kind EQUAL 1)
+      list(APPEND mixed_members "\"k${shuffled}\":\"a longer string value ${i}\"")
+    else()
+      list(APPEND mixed_members "\"n${shuffled}\":${i}")
+    endif()
+  endforeach()
+  string(JOIN "," sorted_json ${sorted_members})
+  string(JOIN "," mixed_json ${mixed_members})
+  list(APPEND index_cutoff_objects "\"sorted${count}\":{${sorted_json}}" "\"mixed${count}\":{${mixed_json}}")
+endforeach()
+string(JOIN ",\n" index_cutoff_json ${index_cutoff_objects})
+file(CONFIGURE OUTPUT "${INDEX_CUTOFF_BASE}.json" CONTENT "{\n${index_cutoff_json}\n}\n" @ONLY)
+add_custom_command(
+  DEPENDS json2cpp "${INDEX_CUTOFF_BASE}.json"
+  OUTPUT "${INDEX_CUTOFF_BASE}_impl.hpp" "${INDEX_CUTOFF_BASE}.hpp" "${INDEX_CUTOFF_BASE}.cpp"
+  COMMAND json2cpp index_cutoff "${INDEX_CUTOFF_BASE}.json" "${INDEX_CUTOFF_BASE}"
+  VERBATIM)
+
 # Linked public-API regression: compiles the generated .cpp files (out-of-line get())
 # and includes layouts_impl.hpp for constant-evaluation checks.
 add_executable(
@@ -239,6 +270,9 @@ add_executable(
   "${LARGE_ROOT_BASE}.cpp"
   "${LARGE_ROOT_BASE}.hpp"
   "${LARGE_ROOT_BASE}_impl.hpp"
+  "${INDEX_CUTOFF_BASE}.cpp"
+  "${INDEX_CUTOFF_BASE}.hpp"
+  "${INDEX_CUTOFF_BASE}_impl.hpp"
   "${VALUE_INDEX_BASE}.cpp"
   "${VALUE_INDEX_BASE}.hpp"
   "${VALUE_INDEX_BASE}_impl.hpp")
